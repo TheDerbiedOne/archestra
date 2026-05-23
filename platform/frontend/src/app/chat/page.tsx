@@ -909,11 +909,11 @@ export function ChatPageContent({
     [chatSession?.messages, persistedConversationMessages],
   );
   const sendMessage = chatSession?.sendMessage;
-  const status = chatSession?.status ?? "ready";
+  const sessionStatus = chatSession?.status ?? "ready";
   const setMessages = chatSession?.setMessages;
   const stop = chatSession?.stop;
   const error =
-    status === "submitted" || status === "streaming"
+    sessionStatus === "submitted" || sessionStatus === "streaming"
       ? undefined
       : chatSession?.error;
   const addToolResult = chatSession?.addToolResult;
@@ -926,6 +926,26 @@ export function ChatPageContent({
   const contextTokensUsed = chatSession?.contextTokensUsed;
   const contextCompaction = chatSession?.contextCompaction;
   const recordContextCompaction = chatSession?.recordContextCompaction;
+
+  // Heuristic: if the page reloads mid-stream, `useChat` can't reattach to the
+  // in-flight HTTP stream. Until the assistant message is persisted (end of
+  // stream), treat the UI as "streaming" so we show an in-progress indicator
+  // instead of appearing "stuck" on the last user message.
+  const uiStatus = useMemo(() => {
+    if (!conversationId) return sessionStatus;
+    if (sessionStatus === "streaming" || sessionStatus === "submitted") {
+      return sessionStatus;
+    }
+
+    const lastPersistedRole = (
+      conversation?.messages?.at(-1) as UIMessage | undefined
+    )?.role;
+    const lastLiveRole = (messages.at(-1) as UIMessage | undefined)?.role;
+
+    return lastPersistedRole === "user" && lastLiveRole === "user"
+      ? "streaming"
+      : sessionStatus;
+  }, [conversation?.messages, conversationId, messages, sessionStatus]);
 
   const syncPersistedMessageMetadata = useCallback(
     (persistedMessages: UIMessage[]) => {
@@ -948,12 +968,16 @@ export function ChatPageContent({
   );
 
   useEffect(() => {
-    if (status !== "ready") {
+    if (sessionStatus !== "ready") {
       return;
     }
 
     syncPersistedMessageMetadata(persistedConversationMessages);
-  }, [persistedConversationMessages, status, syncPersistedMessageMetadata]);
+  }, [
+    persistedConversationMessages,
+    sessionStatus,
+    syncPersistedMessageMetadata,
+  ]);
 
   const {
     conversationAgentId,
@@ -1186,7 +1210,7 @@ export function ChatPageContent({
     }
 
     // Clear the edit flag when status changes to ready (streaming finished)
-    if (status === "ready" && userMessageJustEdited.current) {
+    if (sessionStatus === "ready" && userMessageJustEdited.current) {
       userMessageJustEdited.current = false;
     }
 
@@ -1199,7 +1223,7 @@ export function ChatPageContent({
       conversation?.id === conversationId &&
       conversation.messages.length === 0 &&
       messages.length === 0 &&
-      status === "ready" &&
+      sessionStatus === "ready" &&
       hasPendingInitialMessage &&
       pendingInitialSendConversationRef.current !== conversationId;
 
@@ -1244,7 +1268,7 @@ export function ChatPageContent({
     messages.length,
     sendMessage,
     setMessages,
-    status,
+    sessionStatus,
   ]);
 
   // Poll for the assistant response when the page was reloaded mid-stream.
@@ -1252,7 +1276,11 @@ export function ChatPageContent({
   // the backend). The assistant response arrives once the backend stream
   // finishes. We poll until the last message is no longer a user message.
   useEffect(() => {
-    if (!conversationId || status === "streaming" || status === "submitted") {
+    if (
+      !conversationId ||
+      sessionStatus === "streaming" ||
+      sessionStatus === "submitted"
+    ) {
       return;
     }
 
@@ -1273,17 +1301,17 @@ export function ChatPageContent({
     conversationId,
     conversation?.messages,
     messages.length,
-    status,
+    sessionStatus,
     queryClient,
   ]);
 
   // Auto-focus textarea when status becomes ready (message sent or stream finished)
   // or when conversation loads (e.g., new chat created, hard refresh)
   useLayoutEffect(() => {
-    if (status === "ready" && conversation?.id && textareaRef.current) {
+    if (sessionStatus === "ready" && conversation?.id && textareaRef.current) {
       textareaRef.current.focus();
     }
-  }, [status, conversation?.id]);
+  }, [sessionStatus, conversation?.id]);
 
   // Auto-focus textarea on initial page load
   useEffect(() => {
@@ -1299,7 +1327,7 @@ export function ChatPageContent({
   ) => {
     e.preventDefault();
     if (isPlaywrightSetupVisible) return;
-    if (status === "submitted" || status === "streaming") {
+    if (uiStatus === "submitted" || uiStatus === "streaming") {
       if (conversationId) {
         // Set the cache flag first, THEN close the connection so the
         // connection-close handler on the backend finds the flag.
@@ -1620,7 +1648,7 @@ export function ChatPageContent({
       !initialUserPrompt ||
       !conversationId ||
       !sendMessage ||
-      status !== "ready"
+      sessionStatus !== "ready"
     ) {
       return;
     }
@@ -1645,7 +1673,7 @@ export function ChatPageContent({
     router,
     searchParams,
     sendMessage,
-    status,
+    sessionStatus,
   ]);
 
   useEffect(() => {
@@ -1655,7 +1683,7 @@ export function ChatPageContent({
       !pendingReauthResume ||
       pendingReauthResume.conversationId !== conversationId ||
       !sendMessage ||
-      status !== "ready"
+      sessionStatus !== "ready"
     ) {
       return;
     }
@@ -1667,7 +1695,7 @@ export function ChatPageContent({
       parts: [{ type: "text", text: pendingReauthResume.message }],
       metadata: { createdAt: new Date().toISOString() },
     });
-  }, [conversationId, sendMessage, status]);
+  }, [conversationId, sendMessage, sessionStatus]);
 
   // Check if the conversation's agent was deleted
   const isAgentDeleted = conversationId && conversation && !conversation.agent;
@@ -1779,7 +1807,7 @@ export function ChatPageContent({
     <div className="flex h-screen w-full">
       <div className="flex-1 flex flex-col min-w-0">
         <div className="flex flex-col h-full">
-          <StreamTimeoutWarning status={status} messages={messages} />
+          <StreamTimeoutWarning status={uiStatus} messages={messages} />
 
           <div
             className={cn(
@@ -1998,7 +2026,7 @@ export function ChatPageContent({
                     conversationId={conversationId}
                     agentId={currentProfileId || initialAgentId || undefined}
                     messages={messages}
-                    status={status}
+                    status={uiStatus}
                     isContextCompacting={isContextCompacting}
                     contextCompactionFeedback={manualCompactionFeedback}
                     optimisticToolCalls={optimisticToolCalls}
@@ -2120,7 +2148,7 @@ export function ChatPageContent({
                     <div className="max-w-4xl mx-auto space-y-3">
                       <ArchestraPromptInput
                         onSubmit={handleSubmit}
-                        status={status}
+                        status={uiStatus}
                         selectedModel={conversation?.modelId ?? ""}
                         onModelChange={handleModelChange}
                         agentId={promptAgentId ?? activeAgentId}
